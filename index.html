@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>6주차 (12/14) — 모델 경량화·효율화, 설계 패턴 21가지</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f1f1f; --muted: #6b6b6b; --line: #e3e3e3;
+    --axis: #a8a69c; --grid: #dcdcdc; --accent: #2b74d4; --code: #f6f6f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1c1c1c; --fg: #ececec; --muted: #a3a3a3; --line: #383838;
+      --axis: #8a887f; --grid: #4a4a4a; --accent: #5b9bf0; --code: #262626;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.7 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 80px; }
+  h1 { font-size: 1.7rem; line-height: 1.35; margin: 0 0 4px; }
+  h2 { font-size: 1.3rem; margin: 2.4em 0 .6em; padding-top: .6em; border-top: 1px solid var(--line); }
+  h3 { font-size: 1.05rem; margin: 1.6em 0 .4em; }
+  .meta { color: var(--muted); font-size: .9rem; margin-bottom: 1.5em; }
+  a { color: var(--accent); }
+  table { border-collapse: collapse; width: 100%; margin: 1em 0; font-size: .92rem; display: block; overflow-x: auto; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code); }
+  pre { background: var(--code); padding: 12px 14px; border-radius: 8px; overflow-x: auto; }
+  .math { overflow-x: auto; margin: 1em 0; }
+  ul.contains-task-list, li.task-list-item { list-style: none; }
+  figure { margin: 1.2em 0; }
+  figure svg { width: 100%; height: auto; }
+  figcaption { color: var(--muted); font-size: .85rem; text-align: center; }
+</style>
+</head>
+<body>
+<main id="content">불러오는 중…</main>
+
+<script type="text/markdown" id="src">
+# 6주차 (12/14) — 모델 경량화·효율화, 설계 패턴 21가지
+
+<div class="meta">스터디 6주차 정리 · 2026-12-08</div>
+
+## 이번 주 한눈에 보기
+
+이번 주 주제는 하나로 묶인다. **품질은 큰 모델 수준으로 유지하면서 추론·학습에 드는 연산과 메모리를 줄이는 방법**이다. 접근은 두 갈래다.
+
+- **작게 만들기 (지식 증류, E.2.4)**: 큰 교사 모델의 지식을 작은 학생 모델로 옮긴다. 파라미터 수와 추론 비용이 함께 준다.
+- **크지만 일부만 쓰기 (MoE, E.2.7)**: 파라미터는 크게 늘리되 토큰마다 일부 전문가만 계산한다. 용량은 커지고 토큰당 FLOPs는 거의 그대로다.
+
+부록의 설계 패턴 21가지는 모델 자체가 아니라, 모델을 써서 시스템(에이전트)을 만드는 쪽의 재사용 가능한 구조를 다룬다.
+
+| 구분 | 범위 | 읽을 논문 |
+| --- | --- | --- |
+| 지식 증류 | E.2.4 | Hinton, Vinyals, Dean (2015), *Distilling the Knowledge in a Neural Network* |
+| MoE와 효율화 | E.2.7 | Fedus, Zoph, Shazeer (2021), *Switch Transformers* |
+| 설계 패턴 | 부록 | — |
+
+## E.2.4 지식 증류 (Knowledge Distillation)
+
+지식 증류는 큰 교사(teacher) 모델이 내는 **확률 분포 전체**를 작은 학생(student) 모델이 따라 하도록 학습시키는 방법이다. 정답 라벨 하나만 볼 때보다 학생이 얻는 정보가 훨씬 많다.
+
+### 왜 정답 라벨보다 나은가
+
+원-핫 라벨(하드 타깃)은 "이 이미지는 2다"만 알려 준다. 교사의 출력(소프트 타깃)은 "2일 확률 0.9, 3일 확률 0.08, 7일 확률 0.02"처럼 **클래스 사이의 유사도**까지 담는다. Hinton은 이 작은 확률들의 비율을 **dark knowledge**라 불렀다.
+
+### 온도(Temperature) T
+
+소프트맥스에 온도 T를 넣어 분포를 부드럽게 편다. T가 크면 작은 확률들이 드러나 학생이 배울 신호가 커진다.
+
+```latex
+q_i = \frac{\exp(z_i / T)}{\sum_j \exp(z_j / T)}
+```
+
+- T = 1: 일반 소프트맥스
+- T > 1: 분포가 평평해지고 오답 클래스 간 관계가 보인다
+- 학습 때만 높은 T를 쓰고, 추론 때 학생은 T = 1로 돌아간다
+
+### 손실 함수
+
+소프트 타깃 손실과 하드 타깃 손실을 가중합한다.
+
+```latex
+\mathcal{L} = \alpha \, T^2 \, \mathrm{KL}\big(p^{T}_{teacher} \,\|\, p^{T}_{student}\big) + (1-\alpha) \, \mathrm{CE}\big(y, \, p^{1}_{student}\big)
+```
+
+T² 를 곱하는 이유: 소프트 타깃 쪽 그래디언트 크기가 1/T² 로 줄어들기 때문에, T를 바꿔도 두 항의 상대적 비중이 유지되도록 보정한다.
+
+### 주요 변형
+
+| 방식 | 무엇을 따라 하나 | 예시 |
+| --- | --- | --- |
+| 응답 기반 (Response-based) | 최종 출력 로짓·확률 | Hinton 2015 |
+| 특징 기반 (Feature-based) | 중간 층의 표현 | FitNets (2015) |
+| 관계 기반 (Relation-based) | 샘플 간·층 간 관계 | RKD (2019) |
+| 시퀀스 수준 (Sequence-level) | 교사가 생성한 출력 문장 | Kim & Rush (2016) |
+| LLM 증류 | 교사 LLM의 응답·추론 과정 | DistilBERT, 추론 과정 증류 |
+
+LLM 시대에는 로짓 접근이 어려운 경우가 많아, **교사가 생성한 텍스트로 학생을 미세 조정하는 방식**(블랙박스 증류)이 널리 쓰인다.
+
+## 논문 1 — Distilling the Knowledge in a Neural Network (Hinton, Vinyals, Dean, 2015)
+
+[arXiv:1503.02531](https://arxiv.org/abs/1503.02531) · NIPS 2014 Deep Learning Workshop
+
+**한 줄 요약**: 앙상블이나 거대 모델이 배운 일반화 능력은 "높은 온도의 소프트 타깃"으로 작은 모델에 거의 그대로 옮길 수 있다.
+
+### 문제의식
+
+학습 단계와 배포 단계의 요구는 다르다. 학습 때는 크고 무거운 모델(또는 앙상블)로 데이터에서 구조를 최대한 뽑아내고, 배포 때는 지연 시간과 연산이 작아야 한다. 저자들은 곤충의 유충(영양 섭취)과 성충(이동·번식)이 다른 형태를 갖는 것에 비유한다.
+
+### 핵심 아이디어
+
+1. 큰 모델의 "지식"을 파라미터 값이 아니라 **입력→출력 매핑**으로 본다.
+2. 정답이 아닌 클래스에 매긴 작은 확률들이 모델이 어떻게 일반화하는지를 담고 있다.
+3. 소프트맥스 온도를 높여 이 정보를 드러내고, 학생은 같은 온도로 그 분포를 맞춘다.
+4. 매우 높은 온도에서는 증류가 **로짓 자체를 맞추는 것**(Caruana의 logit matching)과 같아진다.
+
+### 실험 결과
+
+| 실험 | 설정 | 결과 |
+| --- | --- | --- |
+| MNIST | 큰 망 1200×2 vs 작은 망 800×2 | 작은 망 단독 146개 오류 → 증류 후 74개 오류 (큰 망 67개) |
+| MNIST, 숫자 3 제거 | 학습 데이터에서 3을 모두 빼고 증류 | 바이어스만 보정하면 테스트의 3을 98.6% 맞힘 |
+| 음성 인식 | 10개 모델 앙상블 → 단일 모델 증류 | 프레임 정확도 개선분의 80% 이상을 단일 모델이 흡수 |
+| JFT (대규모 이미지) | 범용 모델 + 혼동 클래스별 전문가(specialist) 모델 | 61개 전문가로 상대 정확도 4.4% 향상 |
+
+### 기억할 포인트
+
+- 소프트 타깃은 **정규화(regularizer)** 역할도 한다. 데이터의 3%만 소프트 타깃으로 학습해도 과적합이 크게 줄었다.
+- 전문가 모델(specialist) 아이디어는 혼동하기 쉬운 클래스 묶음만 맡는 모델을 따로 두는 구조로, 이번 주 후반부의 MoE와 이어진다.
+- 한계: 교사의 로짓에 접근해야 하고, 교사와 학생의 용량 차이가 너무 크면 효과가 떨어진다는 후속 연구가 있다.
+
+## E.2.7 Mixture-of-Experts와 효율화
+
+MoE는 트랜스포머의 FFN 층을 여러 개의 전문가(expert) FFN으로 바꾸고, **라우터가 토큰마다 그중 일부만 골라 계산**하게 하는 구조다. 전체 파라미터 수와 토큰당 연산량이 분리된다는 점이 핵심이다.
+
+### 동작 방식
+
+1. 라우터(게이트)는 토큰 표현 x에 선형층 Wᵣ를 곱해 전문가별 점수를 낸다.
+2. 소프트맥스로 확률 pᵢ(x)를 만들고 상위 k개 전문가를 고른다.
+3. 선택된 전문가만 계산하고, 출력을 게이트 확률로 가중합한다.
+
+```latex
+y = \sum_{i \in \mathrm{TopK}(p(x))} p_i(x) \, E_i(x), \qquad p(x) = \mathrm{softmax}(W_r x)
+```
+
+<figure>
+<svg viewBox="0 0 760 344" role="img" aria-label="Switch 라우터는 토큰마다 전문가 하나만 골라 계산한다" font-size="13" font-family="inherit">
+<defs>
+<marker id="moe-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--axis)"/></marker>
+<marker id="moe-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--accent)"/></marker>
+</defs>
+<text x="24" y="28" font-size="15" font-weight="600" fill="var(--fg)">Switch 라우터는 토큰마다 전문가 하나만 골라 계산한다</text>
+<text x="24" y="50" font-size="11.5" fill="var(--muted)">MoE 층이 트랜스포머 블록의 FFN 자리를 대신한다 (k = 1)</text>
+<g fill="none" stroke-width="1.25">
+<path d="M144 180H184" stroke="var(--axis)" marker-end="url(#moe-arrow)"/>
+<path d="M324 180L400 90" stroke="var(--grid)" stroke-dasharray="4 4"/>
+<path d="M324 180L400 150" stroke="var(--accent)" stroke-width="2" marker-end="url(#moe-arrow-accent)"/>
+<path d="M324 180L400 210" stroke="var(--grid)" stroke-dasharray="4 4"/>
+<path d="M324 180L400 270" stroke="var(--grid)" stroke-dasharray="4 4"/>
+<path d="M560 150H608" stroke="var(--accent)" stroke-width="2" marker-end="url(#moe-arrow-accent)"/>
+</g>
+<rect x="24" y="152" width="120" height="56" rx="8" fill="none" stroke="var(--axis)" stroke-width="1.25"/>
+<text x="84" y="177" text-anchor="middle" font-weight="600" fill="var(--fg)">토큰 x</text>
+<text x="84" y="196" text-anchor="middle" font-size="11.5" fill="var(--muted)">어텐션 출력</text>
+<rect x="184" y="152" width="140" height="56" rx="8" fill="none" stroke="var(--axis)" stroke-width="1.25"/>
+<text x="254" y="177" text-anchor="middle" font-weight="600" fill="var(--fg)">라우터</text>
+<text x="254" y="196" text-anchor="middle" font-size="11.5" fill="var(--muted)">softmax(Wᵣ x) → top-1</text>
+<rect x="400" y="68" width="160" height="44" rx="8" fill="none" stroke="var(--grid)" stroke-width="1.25"/>
+<text x="480" y="94" text-anchor="middle" fill="var(--muted)">전문가 FFN 1 (계산 안 함)</text>
+<rect x="400" y="128" width="160" height="44" rx="8" fill="var(--accent)" fill-opacity="0.12" stroke="var(--accent)" stroke-width="2"/>
+<text x="480" y="154" text-anchor="middle" font-weight="600" fill="var(--fg)">전문가 FFN 2 (선택)</text>
+<rect x="400" y="188" width="160" height="44" rx="8" fill="none" stroke="var(--grid)" stroke-width="1.25"/>
+<text x="480" y="214" text-anchor="middle" fill="var(--muted)">전문가 FFN 3 (계산 안 함)</text>
+<rect x="400" y="248" width="160" height="44" rx="8" fill="none" stroke="var(--grid)" stroke-width="1.25"/>
+<text x="480" y="274" text-anchor="middle" fill="var(--muted)">… 전문가 FFN N</text>
+<rect x="608" y="122" width="128" height="56" rx="8" fill="none" stroke="var(--axis)" stroke-width="1.25"/>
+<text x="672" y="147" text-anchor="middle" font-weight="600" fill="var(--fg)">출력 y</text>
+<text x="672" y="166" text-anchor="middle" font-size="11.5" fill="var(--muted)">p₂(x) · E₂(x)</text>
+<text x="24" y="322" font-size="11.5" fill="var(--muted)">전문가 용량을 넘친 토큰은 FFN을 건너뛰고 잔차 연결로 다음 층에 전달된다</text>
+</svg>
+<figcaption>Switch MoE 층 · 라우터 1개, 전문가 N개 중 1개 선택</figcaption>
+</figure>
+
+전문가가 N개여도 토큰 하나가 거치는 FFN은 하나뿐이라, 전문가를 늘려도 토큰당 FLOPs는 거의 변하지 않는다.
+
+### 핵심 용어
+
+| 용어 | 뜻 |
+| --- | --- |
+| 희소 활성화 (sparse activation) | 토큰마다 일부 파라미터만 계산에 참여 |
+| Top-k 라우팅 | 점수 상위 k개 전문가 선택. Shazeer 2017은 k=2, Switch는 k=1 |
+| 부하 균형 (load balancing) | 소수 전문가에 토큰이 몰리지 않도록 보조 손실로 유도 |
+| 용량 계수 (capacity factor) | 전문가당 처리 가능한 토큰 수의 여유분. 넘치면 토큰을 버림(drop) |
+| 전문가 병렬화 (expert parallelism) | 전문가를 여러 장치에 나눠 두고 all-to-all 통신으로 토큰을 보냄 |
+| 총 파라미터 vs 활성 파라미터 | 예: Mixtral 8x7B는 총 약 47B, 토큰당 활성 약 13B |
+
+### MoE의 비용
+
+- **메모리**: 활성 파라미터가 작아도 전문가 전체를 메모리에 올려야 한다.
+- **통신**: 전문가 병렬화의 all-to-all 통신이 병목이 된다.
+- **학습 불안정**: 라우터의 지수 연산 때문에 저정밀도(bf16) 학습에서 발산하기 쉽다.
+- **미세 조정 과적합**: 작은 다운스트림 데이터에서 밀집 모델보다 과적합되기 쉽다.
+
+### 그 밖의 효율화 기법
+
+| 기법 | 줄이는 것 | 원리 |
+| --- | --- | --- |
+| 양자화 (Quantization) | 메모리·대역폭 | 가중치·활성값을 FP16 → INT8/INT4로 표현 (GPTQ, AWQ) |
+| 프루닝 (Pruning) | 파라미터 수 | 중요도 낮은 가중치·헤드·층 제거 (SparseGPT) |
+| 저랭크 분해 / LoRA | 학습 파라미터 수 | 가중치 변화를 저랭크 행렬 곱으로 표현 |
+| KV 캐시 최적화 | 추론 메모리 | MQA·GQA, PagedAttention |
+| 어텐션 커널 최적화 | 메모리 입출력 | FlashAttention (타일링으로 HBM 접근 최소화) |
+| 추측 디코딩 (Speculative decoding) | 생성 지연 | 작은 초안 모델이 제안, 큰 모델이 한 번에 검증 |
+
+## 논문 2 — Switch Transformers (Fedus, Zoph, Shazeer, 2021)
+
+[arXiv:2101.03961](https://arxiv.org/abs/2101.03961) · JMLR 2022
+
+**한 줄 요약**: 토큰마다 전문가를 **딱 하나만**(top-1) 고르는 단순한 MoE로, 같은 연산량에서 사전학습을 최대 7배 빠르게 하고 1.6조 파라미터까지 키웠다.
+
+### 문제의식
+
+기존 MoE(Shazeer 2017, GShard)는 성능은 좋았지만 복잡하고, 통신 비용이 크고, 학습이 불안정해 널리 쓰이지 못했다. 저자들은 "파라미터 수 자체를 FLOPs와 독립된 확장 축으로 쓸 수 있는가"를 묻는다.
+
+### 핵심 아이디어
+
+1. **Switch 라우팅 (k = 1)**: 상위 1개 전문가만 쓴다. 라우터 계산이 줄고, 전문가당 배치가 작아지고, 통신이 단순해진다. "k ≥ 2여야 라우터가 학습된다"는 기존 통념을 뒤집었다.
+2. **전문가 용량**: 전문가당 처리 토큰 수 = (배치 토큰 수 ÷ 전문가 수) × 용량 계수. 넘치는 토큰은 해당 층을 건너뛰고 잔차 연결로 다음 층에 전달된다.
+3. **보조 부하 균형 손실**: 전문가 i로 보낸 토큰 비율 fᵢ와 라우터 확률 평균 Pᵢ의 곱을 더한다. 균등 분배일 때 최소가 된다.
+
+```latex
+\mathcal{L}_{aux} = \alpha \cdot N \cdot \sum_{i=1}^{N} f_i \cdot P_i, \qquad \alpha = 10^{-2}
+```
+
+### 학습 안정화 기법
+
+| 기법 | 내용 |
+| --- | --- |
+| 선택적 정밀도 (selective precision) | 모델은 bf16, 라우터 입력만 float32로 계산해 지수 연산 불안정 방지 |
+| 작은 초기화 | 가중치 초기화 스케일을 기본값의 1/10로 낮춤 |
+| 전문가 드롭아웃 | 미세 조정 시 전문가 층 드롭아웃 0.4, 나머지 0.1로 과적합 방지 |
+
+### 실험 결과
+
+| 비교 | 결과 |
+| --- | --- |
+| Switch-Base vs T5-Base (같은 FLOPs) | 같은 품질에 도달하는 사전학습 속도 최대 7배 |
+| Switch-XXL vs T5-XXL | 사전학습 속도 약 4배 |
+| Switch-C | 2,048개 전문가, 약 1.6조 파라미터 |
+| 다국어 (mC4 101개 언어) | 모든 언어에서 mT5-Base보다 향상, 91% 언어에서 4배 이상 가속 |
+| 증류 (Switch → 밀집 T5) | 파라미터 99% 압축하면서 품질 향상분의 약 30% 유지 |
+
+### 기억할 포인트
+
+- 전문가 수를 늘리면 FLOPs는 그대로인데 성능은 계속 좋아진다. **파라미터 수가 독립된 스케일링 축**이라는 근거다.
+- 큰 희소 모델을 작은 밀집 모델로 증류하는 실험이 들어 있어, 이번 주의 두 주제가 한 논문 안에서 만난다.
+- 이후 GLaM, Mixtral, DeepSeek-MoE 등 현대 LLM의 MoE 설계가 이 논문 위에 서 있다.
+
+## 증류 · MoE · 양자화 · 프루닝 비교
+
+네 기법은 서로 배타적이지 않다. 실무에서는 MoE로 큰 모델을 학습하고, 작은 모델로 증류한 뒤, 양자화해 배포하는 식으로 겹쳐 쓴다.
+
+| 항목 | 지식 증류 | MoE (Switch) | 양자화 | 프루닝 |
+| --- | --- | --- | --- | --- |
+| 목표 | 작은 모델로 큰 모델 품질 재현 | 같은 FLOPs로 더 큰 용량 | 비트 수 줄여 메모리 절약 | 불필요한 가중치 제거 |
+| 총 파라미터 | 줄어듦 | 늘어남 | 그대로 | 줄어듦 |
+| 토큰당 연산 | 줄어듦 | 거의 그대로 | 줄어듦 (저정밀도 연산) | 구조적 프루닝일 때 줄어듦 |
+| 메모리 | 줄어듦 | 늘어남 (전문가 전체 적재) | 2~4배 줄어듦 | 줄어듦 |
+| 추가 학습 | 학생 모델 학습 필요 | 처음부터 MoE로 학습 | PTQ는 불필요, QAT는 필요 | 보통 재학습 필요 |
+| 적용 시점 | 학습 후 배포 전 | 아키텍처 설계 단계 | 배포 직전 | 학습 후 |
+| 대표 논문·모델 | Hinton 2015, DistilBERT | Switch, Mixtral | GPTQ, AWQ | SparseGPT, Wanda |
+
+## 부록 — 엔지니어를 위한 설계 패턴 21가지
+
+LLM 에이전트를 만들 때 반복해서 나타나는 구조 21가지다. 아래 목록과 분류는 Antonio Gulli의 *Agentic Design Patterns* 체계를 기준으로 했다. 책 부록의 이름·순서와 다르면 맞춰 고치면 된다.
+
+### 1부 — 기본 흐름 제어
+
+| # | 패턴 | 핵심 | 언제 쓰나 |
+| --- | --- | --- | --- |
+| 1 | 프롬프트 체이닝 (Prompt Chaining) | 큰 작업을 단계로 나눠 앞 단계 출력을 다음 입력으로 | 단계가 고정된 파이프라인 |
+| 2 | 라우팅 (Routing) | 입력을 분류해 알맞은 처리 경로·모델로 보냄 | 요청 유형이 여러 가지일 때 |
+| 3 | 병렬화 (Parallelization) | 독립 하위 작업을 동시에 실행 후 합침 | 지연 단축, 다수결 |
+| 4 | 성찰 (Reflection) | 출력을 스스로 비평하고 고침 | 품질이 중요한 생성 |
+| 5 | 도구 사용 (Tool Use) | 함수 호출로 외부 API·코드 실행 | 최신 정보, 계산, 행동 |
+| 6 | 계획 (Planning) | 목표를 하위 단계 계획으로 분해 후 실행 | 절차가 미리 정해지지 않은 작업 |
+| 7 | 다중 에이전트 협업 (Multi-Agent) | 역할별 에이전트가 분업·토론 | 전문성이 다른 하위 작업 |
+
+### 2부 — 상태와 적응
+
+| # | 패턴 | 핵심 | 언제 쓰나 |
+| --- | --- | --- | --- |
+| 8 | 메모리 관리 (Memory) | 단기(대화 맥락)·장기(외부 저장소) 기억 | 대화·개인화 |
+| 9 | 학습과 적응 (Learning & Adaptation) | 피드백으로 행동·프롬프트 개선 | 반복 운영 시스템 |
+| 10 | MCP (Model Context Protocol) | 도구·데이터 연결을 표준 프로토콜로 | 여러 도구 재사용 |
+| 11 | 목표 설정과 모니터링 (Goal Setting) | 명시적 목표·진행 점검 | 장기 자율 작업 |
+
+### 3부 — 안정성과 지식
+
+| # | 패턴 | 핵심 | 언제 쓰나 |
+| --- | --- | --- | --- |
+| 12 | 예외 처리와 복구 (Exception Handling) | 재시도·대체 경로·롤백 | 외부 도구가 실패할 수 있을 때 |
+| 13 | 휴먼 인 더 루프 (Human-in-the-Loop) | 중요 결정에 사람의 승인·수정 | 고위험·되돌리기 어려운 행동 |
+| 14 | 지식 검색 (RAG) | 검색한 문서를 맥락에 넣어 답변 | 사내 문서, 최신 지식 |
+
+### 4부 — 확장과 운영
+
+| # | 패턴 | 핵심 | 언제 쓰나 |
+| --- | --- | --- | --- |
+| 15 | 에이전트 간 통신 (A2A) | 서로 다른 에이전트가 표준 방식으로 협업 | 시스템 간 연동 |
+| 16 | 자원 인지 최적화 (Resource-Aware) | 난이도에 따라 모델 크기·비용 선택 | 비용·지연 제약 |
+| 17 | 추론 기법 (Reasoning) | CoT, ToT, ReAct, 자기 일관성 | 다단계 추론 문제 |
+| 18 | 가드레일·안전 (Guardrails) | 입출력 검사, 정책 위반 차단 | 외부 공개 서비스 |
+| 19 | 평가와 모니터링 (Evaluation) | 오프라인 평가·온라인 지표·LLM-as-judge | 배포 전후 품질 관리 |
+| 20 | 우선순위화 (Prioritization) | 여러 과제 중 무엇을 먼저 할지 판단 | 작업 큐가 있는 에이전트 |
+| 21 | 탐색과 발견 (Exploration) | 새로운 가설·정보를 스스로 탐색 | 연구·분석 에이전트 |
+
+### 이번 주 주제와 맞닿는 패턴
+
+- **라우팅(2) ↔ MoE**: 두 다 "입력에 따라 처리자를 고른다"는 같은 생각이다. MoE는 토큰 단위로 모델 내부에서, 라우팅 패턴은 요청 단위로 시스템 수준에서 고른다.
+- **자원 인지 최적화(16) ↔ 증류**: 쉬운 요청은 증류된 작은 모델, 어려운 요청만 큰 모델에 보내는 구성이 대표적이다.
+- **다중 에이전트(7) ↔ 전문가 모델**: Hinton의 specialist 모델, MoE의 expert와 같은 "분업" 발상이다.
+
+## 핵심 요약과 토론 질문
+
+### 세 줄 요약
+
+1. **증류**: 교사의 소프트 타깃(온도 T)에는 정답 라벨에 없는 클래스 간 유사도가 담겨 있고, 작은 모델은 그걸 배워 큰 모델에 가까워진다.
+2. **MoE(Switch)**: top-1 라우팅과 부하 균형 손실로, 토큰당 연산은 고정한 채 파라미터를 1.6조까지 늘릴 수 있다.
+3. **설계 패턴**: 모델 밖에서도 라우팅·분업·자원 인지라는 같은 효율화 발상이 반복된다.
+
+### 토론 질문
+
+- [ ] 온도 T를 너무 높이거나 낮추면 학생 학습에 어떤 일이 생길까? 학생이 작을수록 적절한 T는 어떻게 달라질까?
+- [ ] 로짓에 접근할 수 없는 API 모델(블랙박스)에서의 증류는 Hinton의 증류와 무엇이 같고 무엇이 다른가?
+- [ ] Switch가 k = 1로도 잘 동작한 이유는 무엇일까? 최근 MoE(Mixtral, DeepSeek)가 다시 k ≥ 2나 공유 전문가를 쓰는 이유는?
+- [ ] MoE는 학습 FLOPs를 줄이지만 서빙 메모리는 늘린다. 어떤 서비스 조건에서 MoE가 밀집 모델보다 유리한가?
+- [ ] 우리 서비스에 자원 인지 최적화 패턴을 적용한다면, 작은 모델로 보낼 요청을 어떤 기준으로 고를까?
+
+### 참고 자료
+
+- [Hinton, Vinyals, Dean (2015). Distilling the Knowledge in a Neural Network](https://arxiv.org/abs/1503.02531)
+- [Fedus, Zoph, Shazeer (2021). Switch Transformers](https://arxiv.org/abs/2101.03961)
+- [Shazeer et al. (2017). Outrageously Large Neural Networks: The Sparsely-Gated MoE Layer](https://arxiv.org/abs/1701.06538)
+
+수치는 원문 논문 기준 기억에 의존해 정리했다. 발표 자료에 인용하기 전에 원문 표와 대조하길 권한다.
+</script>
+
+<script>
+  const renderer = new marked.Renderer();
+  const baseCode = renderer.code.bind(renderer);
+  renderer.code = (code, lang, escaped) => {
+    if (lang === 'latex') {
+      return '<div class="math">' + katex.renderToString(code, { displayMode: true, throwOnError: false }) + '</div>';
+    }
+    return baseCode(code, lang, escaped);
+  };
+  marked.use({ renderer, gfm: true });
+  document.getElementById('content').innerHTML = marked.parse(document.getElementById('src').textContent);
+</script>
+</body>
+</html>
